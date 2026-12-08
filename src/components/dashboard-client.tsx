@@ -14,7 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardFooter } from '@/componen
 import { VehicleCard } from '@/components/vehicle-card';
 import { calculateNextVignetteDate, formatDateToLocalISO, getCorrectVignetteDeadline } from '@/lib/vignette';
 import { getDeadlineAnticipationInfo } from '@/lib/tunisia-holidays';
-import { getVehicleTankCapacity, calculateAverageFuelConsumption, calculateIntervalConsumption, calculateSmartAutonomie, calculateAverageRefillGaugeLevel } from '@/lib/fuel-utils';
+import { getVehicleTankCapacity, calculateAverageFuelConsumption, calculateLatestConsumption, normalizeFuelLogsForConsumption, calculateSmartAutonomie, calculateAverageRefillGaugeLevel } from '@/lib/fuel-utils';
 import { getVehicles, getAllUserRepairs, getAllUserMaintenance, getAllUserFuelLogs, addMaintenance, updateMaintenance, updateVehicle } from '@/lib/data';
 import { getCanonicalTask } from '@/lib/reminder-utils';
 import { getLastVidangeSummary, getStandardVidangeItems, isFuelFilterApplicable, calculateAverageKmPerDay, type LastVidangeSummary } from '@/lib/vidange';
@@ -560,39 +560,34 @@ export function DashboardClient() {
     } | null>();
 
     vehicles.forEach(vehicle => {
-      const vehicleFuelLogs = fuelLogs
+      const rawSortedLogs = fuelLogs
         .filter(log => log.vehicleId === vehicle.id && log.mileage > 0)
-        .sort((a, b) => a.mileage - b.mileage);
+        .sort((a, b) => {
+          if (a.mileage !== b.mileage) return a.mileage - b.mileage;
+          return new Date(a.date).getTime() - new Date(b.date).getTime();
+        });
 
-      if (vehicleFuelLogs.length === 0) {
+      const vehicleFuelLogs = normalizeFuelLogsForConsumption(rawSortedLogs);
+
+      if (rawSortedLogs.length === 0) {
         stats.set(vehicle.id, null);
         return;
       }
 
       // Step A: Determine Tank Capacity (using vehicle setting, detected logs, or vehicle baseline)
-      const estimatedCapacity = getVehicleTankCapacity(vehicle, vehicleFuelLogs);
+      const estimatedCapacity = getVehicleTankCapacity(vehicle, rawSortedLogs);
 
-      // Step B: Calculate Lifetime Average & Latest Interval Consumption
+      // Step B: Calculate Lifetime Average & Reliable Latest Consumption ("par dernier 100 km")
       const averageConsumption = calculateAverageFuelConsumption(vehicleFuelLogs, estimatedCapacity);
-      const avgRefillGauge = calculateAverageRefillGaugeLevel(vehicleFuelLogs);
+      const avgRefillGauge = calculateAverageRefillGaugeLevel(rawSortedLogs);
 
-      const lastLog = vehicleFuelLogs[vehicleFuelLogs.length - 1];
-      let latestConsumption: number | null = null;
-      let lastIntervalDistance = 0;
-      let previousLog: FuelLog | null = null;
-
-      if (vehicleFuelLogs.length >= 2) {
-        previousLog = vehicleFuelLogs[vehicleFuelLogs.length - 2];
-        lastIntervalDistance = lastLog.mileage - previousLog.mileage;
-        const intervalResult = calculateIntervalConsumption(previousLog, lastLog, estimatedCapacity);
-        if (intervalResult) {
-          latestConsumption = intervalResult.consumption;
-        }
-      }
-
-      const latestCost = (latestConsumption && lastLog.pricePerLiter)
-        ? (latestConsumption * lastLog.pricePerLiter)
-        : null;
+      const lastRawLog = rawSortedLogs[rawSortedLogs.length - 1];
+      const latestResult = calculateLatestConsumption(vehicleFuelLogs, estimatedCapacity);
+      const latestConsumption = latestResult ? latestResult.consumption : null;
+      const latestCost = latestResult ? latestResult.costPer100km : null;
+      const lastIntervalDistance = latestResult ? latestResult.distance : 0;
+      const lastLog = latestResult ? latestResult.lastLog : lastRawLog;
+      const previousLog = latestResult ? latestResult.previousLog : null;
 
       // Calculate speed & driving style
       let estimatedSpeed = lastLog.averageSpeed;
@@ -640,7 +635,7 @@ export function DashboardClient() {
       // Step C: Calculate Smart Autonomie (taking gaugeLevelBefore + added fuel + days passed into account)
       const smartAutonomie = calculateSmartAutonomie(
         vehicle,
-        vehicleFuelLogs,
+        rawSortedLogs,
         estimatedCapacity,
         latestConsumption,
         averageConsumption
@@ -648,8 +643,8 @@ export function DashboardClient() {
 
       // Calcul de l'intervalle moyen entre pleins
       let avgDaysBetweenFills: number | null = null;
-      if (vehicleFuelLogs.length >= 2) {
-        const sortedByDate = [...vehicleFuelLogs].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      if (rawSortedLogs.length >= 2) {
+        const sortedByDate = [...rawSortedLogs].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime() || a.mileage - b.mileage);
         let totalDays = 0; let cnt = 0;
         for (let i = 1; i < sortedByDate.length; i++) {
           const diff = Math.round((new Date(sortedByDate[i].date).getTime() - new Date(sortedByDate[i - 1].date).getTime()) / (1000 * 60 * 60 * 24));
@@ -662,8 +657,8 @@ export function DashboardClient() {
         consumption: averageConsumption,
         latestConsumption,
         cost: latestCost,
-        lastLogQuantity: lastLog.quantity,
-        lastLogTotalCost: lastLog.totalCost,
+        lastLogQuantity: lastRawLog.quantity,
+        lastLogTotalCost: lastRawLog.totalCost,
         kmPerDay: smartAutonomie?.kmPerDay ?? kmPerDay,
         averageSpeed: estimatedSpeed,
         drivingStyle,

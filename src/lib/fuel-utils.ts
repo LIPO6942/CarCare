@@ -88,40 +88,128 @@ export function getVehicleTankCapacity(vehicle?: Partial<Vehicle> | null, fuelLo
   return Math.min(120, Math.max(35, baseline));
 }
 
+const DEFAULT_GAUGE_BEFORE = 0.125;
+
+function getSafeGauge(log: FuelLog): number {
+  if (
+    log.gaugeLevelBefore !== undefined &&
+    log.gaugeLevelBefore !== null &&
+    log.gaugeLevelBefore >= 0 &&
+    log.gaugeLevelBefore <= 1
+  ) {
+    return log.gaugeLevelBefore;
+  }
+  return DEFAULT_GAUGE_BEFORE;
+}
+
+function getFuelAfterRefill(gaugeBefore: number, quantityAdded: number, tankCapacity: number): number {
+  const rawAfter = gaugeBefore * tankCapacity + quantityAdded;
+  // Tolérance de 5% pour la goulotte / marge d'estimation, sans jamais rogner les litres réellement achetés
+  const physicalMax = Math.max(tankCapacity * 1.05, quantityAdded);
+  return Math.min(physicalMax, rawAfter);
+}
+
+/**
+ * Trie les pleins de manière déterministe (kilométrage puis date) et fusionne
+ * les pleins saisis exactement au même kilométrage afin d'éviter la perte de litres
+ * ou des distances nulles dans le calcul des intervalles.
+ */
+export function normalizeFuelLogsForConsumption(fuelLogs: FuelLog[]): FuelLog[] {
+  if (!fuelLogs || fuelLogs.length === 0) return [];
+
+  const validSorted = [...fuelLogs]
+    .filter(log => log.mileage > 0 && log.quantity > 0)
+    .sort((a, b) => {
+      if (a.mileage !== b.mileage) return a.mileage - b.mileage;
+      const tA = a.date ? new Date(a.date).getTime() : 0;
+      const tB = b.date ? new Date(b.date).getTime() : 0;
+      return (isNaN(tA) ? 0 : tA) - (isNaN(tB) ? 0 : tB);
+    });
+
+  if (validSorted.length === 0) return [];
+
+  const merged: FuelLog[] = [];
+  for (const log of validSorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.mileage === log.mileage) {
+      merged[merged.length - 1] = {
+        ...prev,
+        date: log.date || prev.date,
+        quantity: prev.quantity + log.quantity,
+        totalCost: (prev.totalCost || 0) + (log.totalCost || 0),
+        pricePerLiter: log.pricePerLiter || prev.pricePerLiter,
+        gaugeLevelBefore: prev.gaugeLevelBefore ?? log.gaugeLevelBefore,
+      };
+    } else {
+      merged.push({ ...log });
+    }
+  }
+
+  return merged;
+}
+
+function isImpossibleGap(prev: FuelLog, curr: FuelLog, tankCapacity: number): boolean {
+  const distance = curr.mileage - prev.mileage;
+  if (distance <= 0) return true;
+  // Plus de 1 400 km entre deux pleins est impossible sans ravitaillement intermédiaire non saisi
+  if (distance > 1400) return true;
+
+  const prevGauge = getSafeGauge(prev);
+  const currGauge = getSafeGauge(curr);
+  const fuelAfterPrev = getFuelAfterRefill(prevGauge, prev.quantity, tankCapacity);
+
+  // Consommation minimale physique même avec ±15% de tolérance de lecture sur la jauge d'arrivée
+  const minFuelNeeded = (distance * 3.0) / 100;
+  const maxBurnableWithTolerance = (fuelAfterPrev - currGauge * tankCapacity) + (0.15 * tankCapacity);
+
+  if (distance >= 250 && maxBurnableWithTolerance < minFuelNeeded) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Calcule la consommation réelle (L/100km) pour un intervalle précis entre deux pleins consécutifs [i-1, i].
  * 
  * Formule exacte avec prise en compte du carburant résiduel (Jauge) :
- * - Carburant au début de l'intervalle (après le plein i-1) : F_start = (G_{i-1} * Cap) + Q_{i-1}
+ * - Carburant au début de l'intervalle (après le plein i-1) : F_start = min(Cap*1.05, G_{i-1} * Cap + Q_{i-1})
  * - Carburant à la fin de l'intervalle (avant le plein i) : F_end = G_i * Cap
- * - Volume consommé = F_start - F_end = Q_{i-1} + Cap * (G_{i-1} - G_i)
+ * - Volume consommé = F_start - F_end
  * - Consommation = (Volume consommé / Distance) * 100
  */
 export function calculateIntervalConsumption(
   previousLog: FuelLog,
   currentLog: FuelLog,
   tankCapacity: number
-): { consumption: number; distance: number; consumedFuel: number } | null {
+): { consumption: number; distance: number; consumedFuel: number; isReliable?: boolean } | null {
   const distance = currentLog.mileage - previousLog.mileage;
   if (distance <= 0) return null;
 
-  const prevGauge = (previousLog.gaugeLevelBefore !== undefined && previousLog.gaugeLevelBefore !== null)
-    ? previousLog.gaugeLevelBefore
-    : 0.125; // 1/8 par défaut si non spécifié
+  const prevGauge = getSafeGauge(previousLog);
+  const currGauge = getSafeGauge(currentLog);
 
-  const currGauge = (currentLog.gaugeLevelBefore !== undefined && currentLog.gaugeLevelBefore !== null)
-    ? currentLog.gaugeLevelBefore
-    : 0.125;
+  const fuelAfterPrev = getFuelAfterRefill(prevGauge, previousLog.quantity, tankCapacity);
+  const rawConsumed = fuelAfterPrev - (currGauge * tankCapacity);
 
-  // Volume consommé prenant en compte la différence de jauge
-  let consumedFuel = previousLog.quantity + (tankCapacity * (prevGauge - currGauge));
+  let consumedFuel = rawConsumed;
+  let isReliable = true;
 
-  // Sécurité anti-aberration (si le calcul donne <= 0 à cause d'une jauge mal ajustée)
+  // Sécurité anti-aberration : en cas de jauge d'arrivée incohérente (bilan <= 0),
+  // ne jamais substituer currentLog.quantity (qui correspond aux prochains km !),
+  // utiliser la quantité du plein précédent qui a effectivement servi à cet intervalle.
   if (consumedFuel <= 0) {
-    consumedFuel = currentLog.quantity;
+    consumedFuel = previousLog.quantity;
+    isReliable = false;
   }
 
-  let consumption = (consumedFuel / distance) * 100;
+  const rawConsumption = (consumedFuel / distance) * 100;
+
+  if (rawConsumption < 2.5 || rawConsumption > 25.0 || distance < 25 || isImpossibleGap(previousLog, currentLog, tankCapacity)) {
+    isReliable = false;
+  }
+
+  let consumption = rawConsumption;
 
   // Plage de plausibilité automobile
   if (consumption < 2.0) consumption = 2.0;
@@ -130,55 +218,192 @@ export function calculateIntervalConsumption(
   return {
     consumption: parseFloat(consumption.toFixed(2)),
     distance,
-    consumedFuel: parseFloat(consumedFuel.toFixed(2))
+    consumedFuel: parseFloat(consumedFuel.toFixed(2)),
+    isReliable,
+  };
+}
+
+/**
+ * Calcule la consommation récente (« par dernier 100 km ») de manière fiable.
+ * - Si le dernier intervalle couvre >= 100 km et est cohérent, il est utilisé directement.
+ * - Si le dernier ajout est un petit appoint (< 100 km) ou a une jauge contradictoire (bilan <= 0),
+ *   agrège à rebours les pleins contigus sur >= 100 km pour lisser le bruit de jauge.
+ */
+export function calculateLatestConsumption(
+  fuelLogs: FuelLog[],
+  tankCapacity: number
+): {
+  consumption: number;
+  distance: number;
+  consumedFuel: number;
+  costPer100km: number | null;
+  previousLog: FuelLog;
+  lastLog: FuelLog;
+} | null {
+  const logs = normalizeFuelLogsForConsumption(fuelLogs);
+  if (logs.length < 2) return null;
+
+  const n = logs.length;
+  const lastLog = logs[n - 1];
+  const immediatePrev = logs[n - 2];
+
+  const immediateResult = calculateIntervalConsumption(immediatePrev, lastLog, tankCapacity);
+  if (!immediateResult) return null;
+
+  if (
+    immediateResult.isReliable &&
+    immediateResult.distance >= 100 &&
+    immediateResult.consumption >= 2.8 &&
+    immediateResult.consumption <= 22.0
+  ) {
+    const refPrice = lastLog.pricePerLiter || immediatePrev.pricePerLiter || 0;
+    return {
+      consumption: immediateResult.consumption,
+      distance: immediateResult.distance,
+      consumedFuel: immediateResult.consumedFuel,
+      costPer100km: refPrice > 0 ? parseFloat((immediateResult.consumption * refPrice).toFixed(2)) : null,
+      previousLog: immediatePrev,
+      lastLog,
+    };
+  }
+
+  // Si le dernier segment est un oubli manifeste de plein, ne pas le diluer avec les précédents :
+  // tenter d'extraire la dernière fenêtre fiable juste avant si elle existe, sinon garder l'intervalle borné.
+  if (!isImpossibleGap(immediatePrev, lastLog, tankCapacity)) {
+    let accumulatedQty = immediatePrev.quantity;
+    const endGauge = getSafeGauge(lastLog);
+
+    for (let startIdx = n - 3; startIdx >= 0; startIdx--) {
+      const candidateStart = logs[startIdx];
+      const nextAfterStart = logs[startIdx + 1];
+
+      if (isImpossibleGap(candidateStart, nextAfterStart, tankCapacity)) {
+        break;
+      }
+
+      accumulatedQty += candidateStart.quantity;
+      const totalDist = lastLog.mileage - candidateStart.mileage;
+      if (totalDist <= 0) continue;
+
+      const startGauge = getSafeGauge(candidateStart);
+      const startOverflowAdj =
+        getFuelAfterRefill(startGauge, candidateStart.quantity, tankCapacity) -
+        (startGauge * tankCapacity + candidateStart.quantity);
+      const totalConsumed = accumulatedQty + tankCapacity * (startGauge - endGauge) + startOverflowAdj;
+
+      if (totalDist >= 100 && totalConsumed > 0) {
+        const avgCons = (totalConsumed / totalDist) * 100;
+        if (avgCons >= 2.8 && avgCons <= 22.0) {
+          const rounded = parseFloat(avgCons.toFixed(2));
+          const refPrice = lastLog.pricePerLiter || candidateStart.pricePerLiter || 0;
+          return {
+            consumption: rounded,
+            distance: totalDist,
+            consumedFuel: parseFloat(totalConsumed.toFixed(2)),
+            costPer100km: refPrice > 0 ? parseFloat((rounded * refPrice).toFixed(2)) : null,
+            previousLog: candidateStart,
+            lastLog,
+          };
+        }
+      }
+    }
+  } else {
+    // Chercher le plus récent intervalle fiable précédent si le dernier est un oubli de plein
+    for (let idx = n - 2; idx >= 1; idx--) {
+      const prevRes = calculateIntervalConsumption(logs[idx - 1], logs[idx], tankCapacity);
+      if (prevRes && prevRes.isReliable) {
+        const refPrice = lastLog.pricePerLiter || logs[idx].pricePerLiter || 0;
+        return {
+          consumption: prevRes.consumption,
+          distance: prevRes.distance,
+          consumedFuel: prevRes.consumedFuel,
+          costPer100km: refPrice > 0 ? parseFloat((prevRes.consumption * refPrice).toFixed(2)) : null,
+          previousLog: logs[idx - 1],
+          lastLog: logs[idx],
+        };
+      }
+    }
+  }
+
+  const refPrice = lastLog.pricePerLiter || immediatePrev.pricePerLiter || 0;
+  return {
+    consumption: immediateResult.consumption,
+    distance: immediateResult.distance,
+    consumedFuel: immediateResult.consumedFuel,
+    costPer100km: refPrice > 0 ? parseFloat((immediateResult.consumption * refPrice).toFixed(2)) : null,
+    previousLog: immediatePrev,
+    lastLog,
   };
 }
 
 /**
  * Calcule la consommation moyenne globale (L/100km) sur l'ensemble de l'historique des pleins.
  * 
- * Formule globale avec jauge de départ (Log 0) et jauge finale (Log N-1) :
- * - Total distance = Mileage_{N-1} - Mileage_0
- * - Total carburant consommé = Somme(Q_0 ... Q_{N-2}) + Cap * (G_0 - G_{N-1})
- * - Moyenne = (Total carburant consommé / Total distance) * 100
+ * Améliorations de robustesse :
+ * - Fusion des pleins effectués au même kilométrage
+ * - Découpage en segments contigus valides (les pleins oubliés ou fautes de frappe kilométriques n'empoisonnent plus la moyenne à vie)
+ * - Annulation télescopique des erreurs de jauge intermédiaires dans chaque segment valide
+ * - Secours propre sur les pleins déjà consommés (Q_0..Q_{N-2}) en cas d'incohérence
  */
 export function calculateAverageFuelConsumption(
   fuelLogs: FuelLog[],
   tankCapacity: number
 ): number | null {
-  if (!fuelLogs || fuelLogs.length < 2) return null;
+  const sortedLogs = normalizeFuelLogsForConsumption(fuelLogs);
+  if (sortedLogs.length < 2) return null;
 
-  const sortedLogs = [...fuelLogs].sort((a, b) => a.mileage - b.mileage);
-  const firstLog = sortedLogs[0];
-  const lastLog = sortedLogs[sortedLogs.length - 1];
-  const totalDistance = lastLog.mileage - firstLog.mileage;
+  const segments: FuelLog[][] = [[sortedLogs[0]]];
+  for (let i = 1; i < sortedLogs.length; i++) {
+    if (isImpossibleGap(sortedLogs[i - 1], sortedLogs[i], tankCapacity)) {
+      segments.push([sortedLogs[i]]);
+    } else {
+      segments[segments.length - 1].push(sortedLogs[i]);
+    }
+  }
 
+  let totalValidDistance = 0;
+  let totalValidConsumed = 0;
+
+  for (const seg of segments) {
+    if (seg.length < 2) continue;
+
+    const segDistance = seg[seg.length - 1].mileage - seg[0].mileage;
+    if (segDistance <= 0) continue;
+
+    let sumQuantities = 0;
+    for (let i = 0; i < seg.length - 1; i++) {
+      sumQuantities += seg[i].quantity;
+    }
+
+    const startGauge = getSafeGauge(seg[0]);
+    const endGauge = getSafeGauge(seg[seg.length - 1]);
+
+    const firstAfter = getFuelAfterRefill(startGauge, seg[0].quantity, tankCapacity);
+    const overflowAdjustment = firstAfter - (startGauge * tankCapacity + seg[0].quantity);
+    const segConsumed = sumQuantities + ((startGauge - endGauge) * tankCapacity) + overflowAdjustment;
+
+    if (segConsumed > 0) {
+      const segAvg = (segConsumed / segDistance) * 100;
+      if (segAvg >= 2.5 && segAvg <= 30.0) {
+        totalValidConsumed += segConsumed;
+        totalValidDistance += segDistance;
+      }
+    }
+  }
+
+  if (totalValidDistance > 0 && totalValidConsumed > 0) {
+    const avg = (totalValidConsumed / totalValidDistance) * 100;
+    if (avg >= 2.0 && avg <= 35.0) {
+      return parseFloat(avg.toFixed(2));
+    }
+  }
+
+  // Fallback sur les quantités réellement roulées (tous sauf le dernier plein encore dans le réservoir)
+  const totalDistance = sortedLogs[sortedLogs.length - 1].mileage - sortedLogs[0].mileage;
   if (totalDistance <= 0) return null;
 
-  // Somme des quantités ajoutées pour tous les intervalles sauf le tout dernier plein
-  let sumQuantities = 0;
-  for (let i = 0; i < sortedLogs.length - 1; i++) {
-    sumQuantities += sortedLogs[i].quantity;
-  }
-
-  const startGauge = (firstLog.gaugeLevelBefore !== undefined && firstLog.gaugeLevelBefore !== null)
-    ? firstLog.gaugeLevelBefore
-    : 0.125;
-
-  const endGauge = (lastLog.gaugeLevelBefore !== undefined && lastLog.gaugeLevelBefore !== null)
-    ? lastLog.gaugeLevelBefore
-    : 0.125;
-
-  // Correction par la différence entre le niveau de départ et le niveau d'arrivée
-  const gaugeDifferenceLiters = (startGauge - endGauge) * tankCapacity;
-  let totalConsumed = sumQuantities + gaugeDifferenceLiters;
-
-  if (totalConsumed <= 0) {
-    // Fallback standard si entrée erronée
-    totalConsumed = sortedLogs.slice(1).reduce((sum, log) => sum + log.quantity, 0);
-  }
-
-  const avg = (totalConsumed / totalDistance) * 100;
+  const priorConsumed = sortedLogs.slice(0, -1).reduce((sum, log) => sum + log.quantity, 0);
+  const avg = (priorConsumed / totalDistance) * 100;
   if (avg < 2.0 || avg > 35.0) return null;
 
   return parseFloat(avg.toFixed(2));
@@ -215,13 +440,14 @@ export function calculateSmartAutonomie(
 ): SmartAutonomieResult | null {
   if (!fuelLogs || fuelLogs.length === 0) return null;
 
-  const sortedLogs = [...fuelLogs].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime() || a.mileage - b.mileage);
+  const normalized = normalizeFuelLogsForConsumption(fuelLogs);
+  const sortedLogs = normalized.length > 0
+    ? [...normalized].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime() || a.mileage - b.mileage)
+    : [...fuelLogs].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime() || a.mileage - b.mileage);
   const lastLog = sortedLogs[sortedLogs.length - 1];
 
   // 1. Niveau de carburant dans le réservoir JUSTE APRÈS le dernier plein
-  const gaugeBefore = (lastLog.gaugeLevelBefore !== undefined && lastLog.gaugeLevelBefore !== null)
-    ? lastLog.gaugeLevelBefore
-    : 0.125;
+  const gaugeBefore = getSafeGauge(lastLog);
 
   const fuelBeforeRefill = gaugeBefore * tankCapacity;
   const initialFuelAfterRefill = Math.min(tankCapacity, fuelBeforeRefill + lastLog.quantity);
@@ -231,9 +457,9 @@ export function calculateSmartAutonomie(
   const isDiesel = vehicle.fuelType === 'Diesel';
   const baselineConsumption = isDiesel ? 5.2 + (fiscalPower - 4) * 0.4 : 7.0 + (fiscalPower - 4) * 0.5;
 
-  const consumptionRate = (latestConsumption && latestConsumption > 2.0 && latestConsumption < 30.0)
+  const consumptionRate = (latestConsumption && latestConsumption >= 2.5 && latestConsumption <= 25.0)
     ? latestConsumption
-    : (averageConsumption && averageConsumption > 2.0 && averageConsumption < 30.0)
+    : (averageConsumption && averageConsumption >= 2.5 && averageConsumption <= 25.0)
       ? averageConsumption
       : baselineConsumption;
 

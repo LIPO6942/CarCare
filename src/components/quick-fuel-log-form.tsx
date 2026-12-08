@@ -114,7 +114,7 @@ export function QuickFuelLogForm({ vehicles, fuelLogs, onFuelLogAdded, onOpenVeh
 
     const lastLog = fuelLogs
       .filter(log => log.vehicleId === selectedVehicleId)
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || b.mileage - a.mileage)[0];
 
     if (lastLog && lastLog.mileage) {
       let mileageToUse = lastLog.mileage;
@@ -160,7 +160,7 @@ export function QuickFuelLogForm({ vehicles, fuelLogs, onFuelLogAdded, onOpenVeh
 
     const lastLog = fuelLogs
       .filter(log => log.vehicleId === selectedVehicleId)
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || b.mileage - a.mileage)[0];
 
     if (!lastLog) return "Aucun plein précédent enregistré pour ce véhicule.";
 
@@ -175,7 +175,7 @@ export function QuickFuelLogForm({ vehicles, fuelLogs, onFuelLogAdded, onOpenVeh
 
     const lastLog = fuelLogs
       .filter(log => log.vehicleId === selectedVehicleId)
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || b.mileage - a.mileage)[0];
 
     if (!lastLog || !lastLog.mileage) return null;
 
