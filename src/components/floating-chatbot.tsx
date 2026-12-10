@@ -112,7 +112,16 @@ function buildVehicleSummary(
     }));
 
   return {
-    ...vehicle,
+    id: vehicle.id,
+    brand: vehicle.brand,
+    model: vehicle.model,
+    year: vehicle.year,
+    licensePlate: vehicle.licensePlate,
+    fuelType: vehicle.fuelType,
+    fiscalPower: vehicle.fiscalPower,
+    estimatedTankCapacity: vehicle.estimatedTankCapacity,
+    nextVidangeNotes: vehicle.nextVidangeNotes,
+    hasFuelFilter: vehicle.hasFuelFilter,
     summary: {
       repairsCount: repairs.length,
       maintenanceCount: maintenance.length,
@@ -127,10 +136,32 @@ function buildVehicleSummary(
       latestMileage,
       upcomingMaintenance,
     },
-    repairs,
-    maintenance,
-    fuelLogs,
-    documents,
+    repairs: repairs.slice(0, 40).map((r) => ({
+      date: r.date,
+      mileage: r.mileage,
+      description: r.description,
+      category: r.category,
+      cost: r.cost,
+    })),
+    maintenance: maintenance.slice(0, 40).map((m) => ({
+      date: m.date,
+      mileage: m.mileage,
+      task: m.task,
+      cost: m.cost,
+      nextDueDate: m.nextDueDate,
+      nextDueMileage: m.nextDueMileage,
+      replacedItems: m.replacedItems,
+      notes: m.notes,
+    })),
+    fuelLogs: fuelLogs.slice(0, 40).map((f) => ({
+      date: f.date,
+      mileage: f.mileage,
+      quantity: f.quantity,
+      pricePerLiter: f.pricePerLiter,
+      totalCost: f.totalCost,
+      gaugeLevelBefore: f.gaugeLevelBefore,
+    })),
+    documents: documents.slice(0, 30),
   };
 }
 
@@ -420,6 +451,11 @@ function ChatbotContent({
           question: trimmed,
           vehicleDataJson,
         });
+
+        if (response.error) {
+          setError(response.error);
+          return;
+        }
 
         const modelMessage: ChatMessage = {
           role: 'model',

@@ -18,11 +18,46 @@ export const ai = genkit({
 });
 
 export const GROQ_MODEL = 'qwen/qwen3.8-27b';
+const GROQ_FALLBACK_MODELS = [
+  GROQ_MODEL,
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+];
 
 export type GroqChatMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string;
 };
+
+async function callGroqModel({
+  apiKey,
+  model,
+  messages,
+  temperature,
+}: {
+  apiKey: string;
+  model: string;
+  messages: GroqChatMessage[];
+  temperature: number;
+}) {
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: 'Bearer ' + apiKey,
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature,
+    }),
+    cache: 'no-store',
+  });
+
+  const payload = await response.json().catch(() => null);
+  return { response, payload };
+}
 
 export async function groqChatCompletion({
   messages,
@@ -36,39 +71,55 @@ export async function groqChatCompletion({
     throw new Error("Clé API Groq manquante. Définissez GROQ_API_KEY dans l'environnement.");
   }
 
-  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: 'Bearer ' + apiKey,
-    },
-    body: JSON.stringify({
-      model: GROQ_MODEL,
+  let lastErrorMessage = '';
+
+  for (let i = 0; i < GROQ_FALLBACK_MODELS.length; i++) {
+    const model = GROQ_FALLBACK_MODELS[i];
+    const { response, payload } = await callGroqModel({
+      apiKey,
+      model,
       messages,
       temperature,
-    }),
-    cache: 'no-store',
-  });
+    });
 
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
+    if (response.ok) {
+      const rawContent = payload?.choices?.[0]?.message?.content;
+      const content = typeof rawContent === 'string'
+        ? rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+        : '';
+      if (!content) {
+        lastErrorMessage = 'Groq a renvoyé une réponse vide.';
+        continue;
+      }
+      return content;
+    }
+
     const providerMessage = payload?.error?.message;
-    console.error('Groq API error for ' + GROQ_MODEL + ':', response.status, providerMessage || response.statusText);
+    console.error('Groq API error for ' + model + ':', response.status, providerMessage || response.statusText);
+
+    if (response.status === 401) {
+      throw new Error("Clé API Groq invalide ou expirée. Vérifiez GROQ_API_KEY sur Vercel.");
+    }
 
     if (response.status === 429) {
-      throw new Error("La limite de requêtes Groq est atteinte. Veuillez réessayer plus tard.");
+      lastErrorMessage = "La limite de requêtes Groq est atteinte. Veuillez réessayer dans quelques instants.";
+    } else if (response.status === 403 || response.status === 404 || response.status === 400) {
+      lastErrorMessage =
+        'Groq refuse la requête pour ' + model + ' (' + response.status + ')' +
+        (providerMessage ? ': ' + providerMessage : '');
+    } else {
+      lastErrorMessage =
+        'Groq a refusé la requête (' + response.status + ')' +
+        (providerMessage ? ': ' + providerMessage : '');
     }
-    if (response.status === 401 || response.status === 403) {
-      throw new Error('Groq refuse l’accès au modèle ' + GROQ_MODEL + '. Vérifiez la clé API et les autorisations du modèle.');
+
+    // Try fallback model on model/rate/permission issues
+    const shouldTryFallback = i < GROQ_FALLBACK_MODELS.length - 1;
+    if (!shouldTryFallback) {
+      throw new Error(lastErrorMessage);
     }
-    throw new Error('Groq a refusé la requête (' + response.status + ')' + (providerMessage ? ': ' + providerMessage : ''));
   }
 
-  const content = payload?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) {
-    throw new Error('Groq a renvoyé une réponse vide.');
-  }
-  return content.trim();
+  throw new Error(lastErrorMessage || "Échec de l'appel à Groq.");
 }
 

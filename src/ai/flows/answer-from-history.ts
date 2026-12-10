@@ -23,13 +23,23 @@ const AnswerFromHistoryInputSchema = z.object({
 // Define the output schema for the flow
 const AnswerFromHistoryOutputSchema = z.object({
   answer: z.string(),
+  error: z.string().optional(),
 });
 
 export type AnswerFromHistoryInput = z.infer<typeof AnswerFromHistoryInputSchema>;
 export type AnswerFromHistoryOutput = z.infer<typeof AnswerFromHistoryOutputSchema>;
 
 export async function answerFromHistory(input: AnswerFromHistoryInput): Promise<AnswerFromHistoryOutput> {
-  return answerFromHistoryFlow(input);
+  try {
+    return await answerFromHistoryFlow(input);
+  } catch (err) {
+    console.error('answerFromHistory Server Action error:', err);
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : "Impossible d'obtenir une réponse de l'assistant IA pour le moment.";
+    return { answer: '', error: message };
+  }
 }
 
 const answerFromHistoryFlow = ai.defineFlow(
@@ -57,7 +67,7 @@ Your role is to answer questions about a user's vehicle(s) based *only* on the d
     // Trim vehicle data if too large while keeping pre-calculated summaries intact
     let safeVehicleJson = vehicleDataJson;
     try {
-      if (vehicleDataJson && vehicleDataJson.length > 150_000) {
+      if (vehicleDataJson && vehicleDataJson.length > 40_000) {
         const data = JSON.parse(vehicleDataJson);
         const trimArray = (arr: any[] | undefined, max: number) => {
           if (!Array.isArray(arr)) return [];
