@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { onIdTokenChanged, type User } from 'firebase/auth';
+import { recordLoginSession } from '@/lib/login-audit';
 import { auth } from '@/lib/firebase';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AlertTriangle } from 'lucide-react';
@@ -37,6 +38,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(currentUser);
         setConfigError(null);
         setIsLoading(false);
+
+        try {
+          const sessionStorage = window.sessionStorage;
+          const sessionKey = 'carcare:login-audit-session-id';
+
+          if (!currentUser) {
+            sessionStorage.removeItem(sessionKey);
+            return;
+          }
+
+          let sessionId = sessionStorage.getItem(sessionKey);
+          if (!sessionId) {
+            sessionId = window.crypto.randomUUID();
+            sessionStorage.setItem(sessionKey, sessionId);
+          }
+
+          const auditKey = `carcare:login-audit:${currentUser.uid}:${sessionId}`;
+          if (sessionStorage.getItem(auditKey)) return;
+
+          sessionStorage.setItem(auditKey, 'pending');
+          void recordLoginSession(currentUser, sessionId).then((recorded) => {
+            if (recorded) {
+              sessionStorage.setItem(auditKey, 'recorded');
+            } else {
+              sessionStorage.removeItem(auditKey);
+            }
+          }).catch(() => {
+            sessionStorage.removeItem(auditKey);
+          });
+        } catch (auditError) {
+          // Audit logging must never block access to a user's existing account or data.
+          console.warn('Impossible de démarrer le journal de connexion :', auditError);
+        }
       },
       (error) => {
         console.error("Firebase Authentication Error:", error);
