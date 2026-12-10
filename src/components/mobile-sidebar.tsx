@@ -1,11 +1,11 @@
 'use client'
 
 import Link from 'next/link';
+import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { Menu, Car, BarChart3, Bot, FileText, Settings } from 'lucide-react';
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
-import { Logo } from './logo';
 import { cn } from '@/lib/utils';
 import { useState } from 'react';
 import { useAuth } from '@/context/auth-context';
@@ -38,11 +38,18 @@ export function MobileSidebarTrigger() {
             <SheetDescription className="sr-only">
                 Menu de navigation principal
             </SheetDescription>
-            <div className="p-4 border-b flex items-center gap-2">
-              <Logo />
-              <span className="text-xl font-bold text-foreground">CarCare Pro</span>
+            <div className="p-4 border-b">
+              <Link
+                href="/"
+                onClick={() => setIsOpen(false)}
+                aria-label="CarCare Pro — accueil"
+                className="flex items-center gap-3"
+              >
+                <Image src="/favicon.ico" alt="" width={36} height={36} unoptimized className="h-9 w-9 shrink-0 object-contain" />
+                <span className="text-xl font-bold text-foreground">CarCare Pro</span>
+              </Link>
             </div>
-            <nav className="grid gap-2 text-lg font-medium flex-1 p-4">
+            <nav className="grid min-h-0 flex-1 gap-2 overflow-y-auto p-4 text-lg font-medium">
               {navItems.map((item) => (
                 <Link
                   key={item.href}
@@ -53,7 +60,11 @@ export function MobileSidebarTrigger() {
                      (pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href))) && 'text-foreground font-semibold'
                   )}
                 >
-                  <item.icon className="h-5 w-5" />
+                  {item.href === '/' ? (
+                    <Image src="/car-care-logo.jpg" alt="" width={20} height={20} className="h-5 w-5 shrink-0 rounded-sm object-cover" />
+                  ) : (
+                    <item.icon className="h-5 w-5" />
+                  )}
                   {item.label}
                 </Link>
               ))}
