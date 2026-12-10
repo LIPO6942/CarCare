@@ -298,6 +298,7 @@ type LoginAuditEntry = {
     uid: string;
     email: string | null;
     isAnonymous: boolean;
+    source: 'app' | 'firebase';
     createdAt: string | null;
 };
 
@@ -340,7 +341,7 @@ function LoginAuditCard({ user }: { user: User }) {
                             Journal des connexions
                         </CardTitle>
                         <CardDescription>
-                            Sessions ouvertes dans CarCare. Seuls l’e-mail, l’identifiant Firebase et l’heure sont enregistrés ; aucune adresse IP n’est conservée.
+                            Firebase fournit la dernière connexion connue des comptes existants. Les sessions CarCare sont journalisées dès maintenant ; aucune adresse IP n’est conservée.
                         </CardDescription>
                     </div>
                     <div className="flex items-center gap-2">
@@ -375,6 +376,9 @@ function LoginAuditCard({ user }: { user: User }) {
                                         {entry.email ?? (entry.isAnonymous ? 'Compte invité (anonyme)' : 'E-mail indisponible')}
                                     </p>
                                     <p className="truncate text-xs text-muted-foreground" title={entry.uid}>UID : {entry.uid}</p>
+                                    <p className="text-xs text-muted-foreground">
+                                        {entry.source === 'firebase' ? 'Dernière connexion connue par Firebase' : 'Session CarCare enregistrée'}
+                                    </p>
                                 </div>
                                 <time className="shrink-0 text-xs text-muted-foreground">
                                     {entry.createdAt
