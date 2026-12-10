@@ -56,5 +56,10 @@ service cloud.firestore {
       allow create: if isOwner(request.resource.data.userId);
       allow update: if isOwner(resource.data.userId) && isOwner(request.resource.data.userId);
     }
+
+    // Journal d'audit : accès réservé au serveur Firebase Admin.
+    match /loginAudit/{entryId} {
+      allow read, write: if false;
+    }
   }
 }
