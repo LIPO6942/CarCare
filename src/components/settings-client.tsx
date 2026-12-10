@@ -10,12 +10,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
-import { Bell, BellOff, Loader2, LogIn, UserPlus, LogOut, ShieldCheck, Send, BellRing, RefreshCw, Clock, Smartphone } from 'lucide-react';
+import { Bell, BellOff, Loader2, UserPlus, LogOut, ShieldCheck, Send, BellRing, RefreshCw, Clock, Smartphone } from 'lucide-react';
 import type { Vehicle } from '@/lib/types';
 import { getVehicles } from '@/lib/data';
 import { useAuth } from '@/context/auth-context';
 import { auth } from '@/lib/firebase';
-import { EmailAuthProvider, linkWithCredential, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { EmailAuthProvider, linkWithCredential, signOut } from 'firebase/auth';
 import { Skeleton } from './ui/skeleton';
 import { useNotifications } from '@/hooks/use-notifications';
 import { PlacesManager } from './places-manager';
@@ -136,7 +136,7 @@ function AccountSettingsCard() {
     const { user } = useAuth();
     const { toast } = useToast();
     const [isLoading, setIsLoading] = useState(false);
-    const [mode, setMode] = useState<'view' | 'login' | 'register'>('view');
+    const [mode, setMode] = useState<'view' | 'register'>('view');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
 
@@ -146,29 +146,22 @@ function AccountSettingsCard() {
         
         setIsLoading(true);
         try {
-            if (mode === 'register') {
-                // Link current anonymous account to email/password
-                const credential = EmailAuthProvider.credential(email, password);
-                await linkWithCredential(user, credential);
-                toast({
-                    title: 'Compte sécurisé !',
-                    description: 'Vos données sont maintenant sauvegardées sur ce compte.',
-                });
-                setMode('view');
-            } else if (mode === 'login') {
-                // Sign in to an existing account (replaces anonymous account)
-                await signInWithEmailAndPassword(auth, email, password);
-                toast({
-                    title: 'Connexion réussie',
-                    description: 'Vos données ont été synchronisées.',
-                });
-                setMode('view');
-            }
+            // Link to the current anonymous account instead of switching UIDs.
+            // This preserves access to every Firestore document owned by user.uid.
+            const credential = EmailAuthProvider.credential(email.trim(), password);
+            await linkWithCredential(user, credential);
+            toast({
+                title: 'Compte sécurisé !',
+                description: 'Votre e-mail est lié au même compte. Vos données gardent leur identifiant et restent intactes.',
+            });
+            setMode('view');
         } catch (error: any) {
             console.error(error);
             let message = "Une erreur est survenue.";
-            if (error.code === 'auth/email-already-in-use') message = "Cet email est déjà utilisé.";
-            if (error.code === 'auth/invalid-credential') message = "Email ou mot de passe incorrect.";
+            if (error.code === 'auth/email-already-in-use' || error.code === 'auth/credential-already-in-use') {
+                message = "Cette adresse e-mail est déjà liée à un autre compte. Vos données actuelles restent intactes : utilisez une adresse e-mail qui n'a pas encore de compte CarCare.";
+            }
+            if (error.code === 'auth/invalid-credential') message = "Adresse e-mail ou mot de passe incorrect.";
             if (error.code === 'auth/weak-password') message = "Le mot de passe doit faire au moins 6 caractères.";
             
             toast({
@@ -186,7 +179,7 @@ function AccountSettingsCard() {
             await signOut(auth);
             toast({
                 title: 'Déconnexion',
-                description: 'Vous êtes maintenant en mode visiteur.',
+                description: 'Vous êtes déconnecté.',
             });
         } catch (error) {
             toast({
@@ -241,10 +234,9 @@ function AccountSettingsCard() {
                         <UserPlus className="mr-2 h-4 w-4" />
                         Créer un compte (Sauvegarder mes données)
                     </Button>
-                    <Button variant="outline" onClick={() => setMode('login')} className="flex-1">
-                        <LogIn className="mr-2 h-4 w-4" />
-                        J'ai déjà un compte (Me connecter)
-                    </Button>
+                    <p className="text-sm text-muted-foreground sm:flex-1">
+                        Pour garder vos données sur ce compte, choisissez une adresse e-mail qui n'est pas déjà utilisée par un autre compte.
+                    </p>
                 </CardContent>
             </Card>
         );
@@ -254,12 +246,10 @@ function AccountSettingsCard() {
         <Card className="max-w-4xl mx-auto">
             <CardHeader>
                 <CardTitle>
-                    {mode === 'register' ? 'Créer un compte' : 'Se connecter'}
+                    Créer un compte
                 </CardTitle>
                 <CardDescription>
-                    {mode === 'register' 
-                        ? 'Liez une adresse email à vos données actuelles pour les sécuriser.' 
-                        : 'Connectez-vous pour retrouver vos données. (Vos données temporaires actuelles seront remplacées).'}
+                    Liez une adresse e-mail à ce compte visiteur. Cela conserve le même UID Firebase et l'accès à toutes vos données actuelles.
                 </CardDescription>
             </CardHeader>
             <form onSubmit={handleAction}>
@@ -292,7 +282,7 @@ function AccountSettingsCard() {
                     </Button>
                     <Button type="submit" disabled={isLoading}>
                         {isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                        {mode === 'register' ? "Enregistrer mon compte" : "Me connecter"}
+                        Enregistrer mon compte
                     </Button>
                 </CardFooter>
             </form>
