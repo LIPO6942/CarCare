@@ -9,7 +9,7 @@
  * - SuggestMaintenanceTasksOutput - The return type for the suggestMaintenanceTasks function.
  */
 
-import { ai } from '@/ai/genkit';
+import { ai, groqChatCompletion } from '@/ai/genkit';
 import { z } from 'genkit';
 
 const SuggestMaintenanceTasksInputSchema = z.object({
@@ -37,66 +37,32 @@ const suggestMaintenanceTasksFlow = ai.defineFlow(
     outputSchema: SuggestMaintenanceTasksOutputSchema,
   },
   async ({ brand, model, issueDescription }) => {
-    const apiKey = process.env.GROQ_API_KEY ?? '';
-    if (!apiKey) {
-      throw new Error("Clé API GROQ manquante. Définissez GROQ_API_KEY dans l'environnement.");
-    }
     const system = [
       "Vous êtes un mécanicien expert.",
       "En vous basant sur la description et les informations du véhicule, suggérez une liste de tâches d'entretien ou de réparations potentielles.",
       "La réponse doit être exclusivement en français.",
       "Retournez les tâches sous forme de liste (une par ligne), sans autre texte.",
     ].join(' ');
-    const user = `Véhicule: ${brand} ${model}\nDescription du problème: ${issueDescription}`;
-    try {
-      const tryModels = [
-        'llama-3.1-8b-instant',
-        'llama3-8b-8192',
-        'llama3-70b-8192',
-        'mixtral-8x7b-32768',
-      ];
-      let content = '';
-      for (const model of tryModels) {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'Authorization': `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model,
-            messages: [
-              { role: 'system', content: system },
-              { role: 'user', content: user },
-            ],
-            temperature: 0.2,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          content = data.choices?.[0]?.message?.content ?? '';
-          break;
-        } else {
-          const errText = await res.text();
-          console.error(`Groq API error ${res.status} for model ${model}:`, errText);
-        }
-      }
-      const suggestedTasks = content
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean)
-        .map(line => line.replace(/^[-*\d.\s]+/, '').trim())
-        .filter(Boolean);
+    const user = 'Véhicule: ' + brand + ' ' + model + '\nDescription du problème: ' + issueDescription;
 
-      return { suggestedTasks };
-    } catch (error: any) {
-      console.error("AI Error in suggestMaintenanceTasksFlow:", error);
-      const errorMessage = error.message || String(error);
-      if (errorMessage.includes('429') || errorMessage.toLowerCase().includes('quota')) {
-        throw new Error("La limite de requêtes gratuites pour l'assistant IA a été atteinte pour aujourd'hui. Veuillez réessayer demain.");
-      }
-      throw new Error("Une erreur est survenue lors de la communication avec l'assistant IA.");
+    const content = await groqChatCompletion({
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      temperature: 0.2,
+    });
+    const suggestedTasks = content
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(line => line.replace(/^[-*\d.\s]+/, '').trim())
+      .filter(Boolean);
+
+    if (suggestedTasks.length === 0) {
+      throw new Error("Groq n'a renvoyé aucune suggestion.");
     }
+    return { suggestedTasks };
+
   }
 );
