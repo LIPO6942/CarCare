@@ -1,17 +1,25 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useFormStatus } from 'react-dom';
 import { suggestMaintenanceTasks } from '@/ai/flows/suggest-maintenance-tasks';
 import type { SuggestMaintenanceTasksOutput } from '@/ai/flows/suggest-maintenance-tasks';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { Bot, Lightbulb, Loader, Loader2, AlertTriangle, Car, History, Trash2, MoreHorizontal } from 'lucide-react';
+import { Bot, Lightbulb, Loader, Loader2, AlertTriangle, Car, History, Trash2, MoreHorizontal, Wrench } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
-import { getVehicles, addAiDiagnostic, getAiDiagnosticsForVehicle, deleteAiDiagnostic } from '@/lib/data';
-import type { Vehicle, AiDiagnostic } from '@/lib/types';
+import {
+  getVehicles,
+  addAiDiagnostic,
+  getAiDiagnosticsForVehicle,
+  deleteAiDiagnostic,
+  getMaintenanceForVehicle,
+  getRepairsForVehicle,
+  getFuelLogsForVehicle,
+} from '@/lib/data';
+import type { Vehicle, AiDiagnostic, Maintenance, Repair } from '@/lib/types';
 import { useAuth } from '@/context/auth-context';
 import { Skeleton } from './ui/skeleton';
 import Link from 'next/link';
@@ -73,41 +81,67 @@ export default function AiAssistantClient() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [diagnosticToDelete, setDiagnosticToDelete] = useState<AiDiagnostic | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  
+
+  const [vehicleContext, setVehicleContext] = useState<{
+    maintenance: Maintenance[];
+    repairs: Repair[];
+    latestMileage?: number;
+  }>({ maintenance: [], repairs: [] });
+
   const availableSymptoms = selectedComponent ? componentSymptomsMap[selectedComponent] : [];
+
+  const fetchHistory = useCallback(async (vehicleId: string) => {
+    if (!user) return;
+    setIsLoadingHistory(true);
+    const diagnosticHistory = await getAiDiagnosticsForVehicle(vehicleId, user.uid);
+    setHistory(diagnosticHistory);
+    setIsLoadingHistory(false);
+  }, [user]);
+
+  const fetchVehicleContext = useCallback(async (vehicleId: string) => {
+    if (!user) return { maintenance: [] as Maintenance[], repairs: [] as Repair[], latestMileage: undefined as number | undefined };
+    const [maintenance, repairs, fuelLogs] = await Promise.all([
+      getMaintenanceForVehicle(vehicleId, user.uid),
+      getRepairsForVehicle(vehicleId, user.uid),
+      getFuelLogsForVehicle(vehicleId, user.uid),
+    ]);
+    const mileages = [
+      ...maintenance.map((m) => m.mileage || 0),
+      ...repairs.map((r) => r.mileage || 0),
+      ...fuelLogs.map((f) => f.mileage || 0),
+    ].filter((m) => m > 0);
+    const latestMileage = mileages.length > 0 ? Math.max(...mileages) : undefined;
+    const context = { maintenance, repairs, latestMileage };
+    setVehicleContext(context);
+    return context;
+  }, [user]);
 
   useEffect(() => {
     async function fetchInitialData() {
-        if (!user) return;
-        setIsLoading(true);
-        const userVehicles = await getVehicles(user.uid);
-        setVehicles(userVehicles);
-        if (userVehicles.length > 0) {
-            // Select first vehicle by default
-            const firstVehicleId = userVehicles[0].id;
-            setSelectedVehicleId(firstVehicleId);
-            fetchHistory(firstVehicleId);
-        }
-        setIsLoading(false);
+      if (!user) return;
+      setIsLoading(true);
+      const userVehicles = await getVehicles(user.uid);
+      setVehicles(userVehicles);
+      if (userVehicles.length > 0) {
+        const firstVehicleId = userVehicles[0].id;
+        setSelectedVehicleId(firstVehicleId);
+        void fetchHistory(firstVehicleId);
+        void fetchVehicleContext(firstVehicleId);
+      }
+      setIsLoading(false);
     }
     fetchInitialData();
-  }, [user]);
-
-  const fetchHistory = async (vehicleId: string) => {
-      if (!user) return;
-      setIsLoadingHistory(true);
-      const diagnosticHistory = await getAiDiagnosticsForVehicle(vehicleId, user.uid);
-      setHistory(diagnosticHistory);
-      setIsLoadingHistory(false);
-  };
+  }, [user, fetchHistory, fetchVehicleContext]);
 
   const handleVehicleChange = (vehicleId: string) => {
     setSelectedVehicleId(vehicleId);
     setResult(null);
     setError(null);
     setHistory([]);
-    fetchHistory(vehicleId);
-  }
+    setVehicleContext({ maintenance: [], repairs: [] });
+    void fetchHistory(vehicleId);
+    void fetchVehicleContext(vehicleId);
+  };
 
   const handleComponentChange = (value: string) => {
       setSelectedComponent(value);
@@ -142,11 +176,39 @@ export default function AiAssistantClient() {
     const issueDescription = `Problème: ${component} - ${symptom}. Détails: ${details || 'aucun'}`;
 
     try {
-        const response = await suggestMaintenanceTasks({ 
+        const latestContext = await fetchVehicleContext(selectedVehicle.id);
+        const response = await suggestMaintenanceTasks({
             brand: selectedVehicle.brand,
             model: selectedVehicle.model,
-            issueDescription
+            year: selectedVehicle.year,
+            fuelType: selectedVehicle.fuelType,
+            fiscalPower: selectedVehicle.fiscalPower,
+            hasFuelFilter: selectedVehicle.hasFuelFilter,
+            latestMileage: latestContext.latestMileage,
+            nextVidangeNotes: selectedVehicle.nextVidangeNotes,
+            issueDescription,
+            maintenanceHistory: latestContext.maintenance.slice(0, 20).map((m) => ({
+                date: m.date,
+                mileage: m.mileage,
+                task: m.task,
+                replacedItems: m.replacedItems,
+                notes: m.notes,
+                nextDueDate: m.nextDueDate,
+                nextDueMileage: m.nextDueMileage,
+            })),
+            repairHistory: latestContext.repairs.slice(0, 20).map((r) => ({
+                date: r.date,
+                mileage: r.mileage,
+                category: r.category,
+                description: r.description,
+            })),
         });
+
+        if (response.error) {
+            setError(response.error);
+            return;
+        }
+
         setResult(response);
         
         // Save to history
@@ -244,9 +306,26 @@ export default function AiAssistantClient() {
                           <SelectValue placeholder="Sélectionnez un véhicule" />
                       </SelectTrigger>
                       <SelectContent>
-                          {vehicles.map(v => <SelectItem key={v.id} value={v.id}>{v.brand} {v.model} ({v.licensePlate})</SelectItem>)}
+                          {vehicles.map(v => <SelectItem key={v.id} value={v.id}>{v.brand} {v.model} ({v.year} · {v.licensePlate})</SelectItem>)}
                       </SelectContent>
                   </Select>
+                  {(() => {
+                    const currentVehicle = vehicles.find((v) => v.id === selectedVehicleId);
+                    if (!currentVehicle) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-emerald-200/70 bg-emerald-50/50 px-3 py-2 text-xs text-slate-700">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800">
+                          <Wrench className="h-3.5 w-3.5 text-emerald-600" />
+                          Diagnostic sur mesure :
+                        </span>
+                        <span>{currentVehicle.brand} {currentVehicle.model} ({currentVehicle.year} · {currentVehicle.fuelType})</span>
+                        {typeof vehicleContext.latestMileage === 'number' && (
+                          <span>· {vehicleContext.latestMileage.toLocaleString('fr-FR')} km</span>
+                        )}
+                        <span>· {vehicleContext.maintenance.length} entretien(s) et {vehicleContext.repairs.length} réparation(s) pris en compte</span>
+                      </div>
+                    );
+                  })()}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-2">
