@@ -70,22 +70,56 @@ export async function GET(request: Request) {
     const cutoff = adminTimestamp.fromMillis(Date.now() - days * 24 * 60 * 60 * 1000);
 
     try {
-        const snapshot = await adminDb.collection('loginAudit')
-            .where('createdAt', '>=', cutoff)
-            .orderBy('createdAt', 'desc')
-            .limit(200)
-            .get();
+        const [snapshot, firebaseUsers] = await Promise.all([
+            adminDb.collection('loginAudit')
+                .where('createdAt', '>=', cutoff)
+                .orderBy('createdAt', 'desc')
+                .limit(200)
+                .get(),
+            adminAuth.listUsers(1000),
+        ]);
 
-        const entries = snapshot.docs.map(doc => {
+        const sessionEntries = snapshot.docs.map(doc => {
             const data = doc.data();
             return {
                 id: doc.id,
                 uid: data.uid as string,
                 email: (data.email as string | null) ?? null,
                 isAnonymous: Boolean(data.isAnonymous),
+                source: 'app' as const,
                 createdAt: data.createdAt?.toDate?.().toISOString() ?? null,
             };
         });
+
+        // Firebase Auth retains the most recent sign-in time per account, which
+        // lets the dashboard include a useful baseline before this journal existed.
+        const lastSignInEntries = firebaseUsers.users.flatMap(user => {
+            const lastSignIn = user.metadata.lastSignInTime;
+            if (!lastSignIn) return [];
+            const lastSignInMs = Date.parse(lastSignIn);
+            if (!Number.isFinite(lastSignInMs) || lastSignInMs < cutoff.toMillis()) return [];
+
+            const duplicateSession = sessionEntries.some(entry =>
+                entry.uid === user.uid &&
+                entry.createdAt !== null &&
+                Math.abs(Date.parse(entry.createdAt) - lastSignInMs) < 2 * 60 * 1000
+            );
+            if (duplicateSession) return [];
+
+            return [{
+                id: `firebase_${user.uid}_${lastSignInMs}`,
+                uid: user.uid,
+                email: user.email ?? null,
+                isAnonymous: user.providerData.length === 0 && !user.email,
+                source: 'firebase' as const,
+                createdAt: new Date(lastSignInMs).toISOString(),
+            }];
+        });
+
+        const entries = [...sessionEntries, ...lastSignInEntries]
+            .filter(entry => entry.createdAt !== null)
+            .sort((a, b) => Date.parse(b.createdAt!) - Date.parse(a.createdAt!))
+            .slice(0, 200);
 
         return NextResponse.json({ entries, days });
     } catch (error) {
