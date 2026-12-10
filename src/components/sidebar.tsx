@@ -1,9 +1,9 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Car, BarChart3, Bot, FileText, Settings } from 'lucide-react';
-import { Logo } from './logo';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/auth-context';
 
@@ -22,12 +22,22 @@ export function Sidebar() {
   if (!user) return null;
 
   return (
-    <aside className="flex h-full max-h-screen flex-col gap-2">
-      <div className="flex h-[60px] items-center gap-2 border-b px-6">
-        <Logo />
-        <span className="text-xl font-bold text-foreground">CarCare Pro</span>
+    <aside className="flex h-full min-h-0 max-h-screen flex-col">
+      <div className="flex h-[60px] shrink-0 items-center border-b px-5">
+        <Link href="/" aria-label="CarCare Pro — accueil" className="flex min-w-0 items-center gap-3">
+          <Image
+            src="/favicon.ico"
+            alt=""
+            width={36}
+            height={36}
+            unoptimized
+            className="h-9 w-9 shrink-0 object-contain"
+          />
+          <span className="truncate text-xl font-bold text-foreground">CarCare Pro</span>
+        </Link>
       </div>
-      <nav className="flex-1 space-y-1 p-4">
+
+      <nav aria-label="Navigation principale" className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-4">
         {navItems.map((item) => (
           <Link
             key={item.href}
@@ -37,12 +47,23 @@ export function Sidebar() {
               (pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href))) && 'bg-muted text-primary'
             )}
           >
-            <item.icon className="h-4 w-4" />
+            {item.href === '/' ? (
+              <Image
+                src="/car-care-logo.jpg"
+                alt=""
+                width={20}
+                height={20}
+                className="h-5 w-5 shrink-0 rounded-sm object-cover"
+              />
+            ) : (
+              <item.icon className="h-4 w-4 shrink-0" />
+            )}
             <span>{item.label}</span>
           </Link>
         ))}
       </nav>
-      <div className="border-t p-4">
+
+      <div className="shrink-0 border-t p-4">
         <div className="min-w-0 rounded-lg bg-muted/50 px-3 py-3">
           {user.isAnonymous ? (
             <>
