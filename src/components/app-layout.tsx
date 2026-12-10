@@ -3,7 +3,7 @@ import { FloatingChatbot } from './floating-chatbot';
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid min-h-screen w-full lg:grid-cols-[280px_1fr]">
+    <div className="grid min-h-screen w-full lg:grid-cols-[296px_1fr]">
       <div className="hidden border-r bg-card lg:sticky lg:top-0 lg:block lg:h-screen lg:self-start lg:overflow-hidden">
         <Sidebar />
       </div>
