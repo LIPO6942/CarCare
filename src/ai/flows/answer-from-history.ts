@@ -41,43 +41,53 @@ const answerFromHistoryFlow = ai.defineFlow(
   async ({ history, question, vehicleDataJson }) => {
 
     const systemPrompt = `You are an expert automotive data analyst called "CarCare Copilot".
-Your role is to answer questions about a user's vehicle based *only* on the data provided to you in the prompt.
-- You will be provided with the complete data for the vehicle (repairs, maintenance, fuel logs) as a JSON string.
-- You MUST use this data to answer the user's question. Do not make up information.
+Your role is to answer questions about a user's vehicle(s) based *only* on the data provided to you in the prompt.
+- The JSON payload can represent either a single vehicle (scope: "single") or all vehicles of the user's fleet (scope: "all", containing "fleetSummary" and a "vehicles" array).
+- Each vehicle object includes vehicle details, pre-calculated "summary" totals (repairs, maintenance, fuel, currentYearCost, latestMileage, upcomingMaintenance), as well as repairs, maintenance, fuelLogs, and optional local documents metadata.
+- Always rely on the pre-calculated "summary" / "fleetSummary" totals for aggregate numbers when available, so totals are exact.
+- You MUST use only the provided data to answer the user's question. Do not make up information.
 - If the data provided is not sufficient to answer, state that you don't have enough information in a helpful way.
-- Respond in clear, concise French.
+- Respond in clear, concise French, using short bullet points and **bold** for key figures when helpful.
 - ALL CURRENCY VALUES MUST BE IN TND (Tunisian Dinar).
 - Today's date is ${new Date().toLocaleDateString('fr-FR')}.`;
 
     // Limit history to reduce token usage
     const limitedHistory = Array.isArray(history) ? history.slice(-12) : [];
 
-    // Trim vehicle data if too large
+    // Trim vehicle data if too large while keeping pre-calculated summaries intact
     let safeVehicleJson = vehicleDataJson;
     try {
       if (vehicleDataJson && vehicleDataJson.length > 150_000) {
         const data = JSON.parse(vehicleDataJson);
         const trimArray = (arr: any[] | undefined, max: number) => {
           if (!Array.isArray(arr)) return [];
-          // Sort by date if present, otherwise return last N
-          const sorted = [...arr].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+          const sorted = [...arr].sort((a, b) => new Date(b.date || b.createdAt || 0).getTime() - new Date(a.date || a.createdAt || 0).getTime());
           return sorted.slice(0, max);
         };
-        const trimmed = {
-          id: data?.id,
-          brand: data?.brand,
-          model: data?.model,
-          year: data?.year,
-          licensePlate: data?.licensePlate,
-          fuelType: data?.fuelType,
-          repairsCount: Array.isArray(data?.repairs) ? data.repairs.length : 0,
-          maintenanceCount: Array.isArray(data?.maintenance) ? data.maintenance.length : 0,
-          fuelLogsCount: Array.isArray(data?.fuelLogs) ? data.fuelLogs.length : 0,
-          repairs: trimArray(data?.repairs, 50),
-          maintenance: trimArray(data?.maintenance, 50),
-          fuelLogs: trimArray(data?.fuelLogs, 50),
-        };
-        safeVehicleJson = JSON.stringify(trimmed);
+
+        if (data?.scope === 'all' && Array.isArray(data?.vehicles)) {
+          const trimmedFleet = {
+            scope: 'all',
+            fleetSummary: data.fleetSummary,
+            vehicles: data.vehicles.map((v: any) => ({
+              ...v,
+              repairs: trimArray(v?.repairs, 25),
+              maintenance: trimArray(v?.maintenance, 25),
+              fuelLogs: trimArray(v?.fuelLogs, 25),
+              documents: trimArray(v?.documents, 20),
+            })),
+          };
+          safeVehicleJson = JSON.stringify(trimmedFleet);
+        } else {
+          const trimmed = {
+            ...data,
+            repairs: trimArray(data?.repairs, 50),
+            maintenance: trimArray(data?.maintenance, 50),
+            fuelLogs: trimArray(data?.fuelLogs, 50),
+            documents: trimArray(data?.documents, 30),
+          };
+          safeVehicleJson = JSON.stringify(trimmed);
+        }
       }
     } catch {
       // If parsing fails, fall back to the original string
