@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useForm, type SubmitHandler } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -15,7 +15,7 @@ import type { Vehicle } from '@/lib/types';
 import { getVehicles } from '@/lib/data';
 import { useAuth } from '@/context/auth-context';
 import { auth } from '@/lib/firebase';
-import { EmailAuthProvider, linkWithCredential, signOut } from 'firebase/auth';
+import { EmailAuthProvider, linkWithCredential, signOut, type User } from 'firebase/auth';
 import { Skeleton } from './ui/skeleton';
 import { useNotifications } from '@/hooks/use-notifications';
 import { PlacesManager } from './places-manager';
@@ -290,6 +290,106 @@ function AccountSettingsCard() {
     );
 }
 
+
+const ADMIN_EMAIL = 'moslem.gouia@gmail.com';
+
+type LoginAuditEntry = {
+    id: string;
+    uid: string;
+    email: string | null;
+    isAnonymous: boolean;
+    createdAt: string | null;
+};
+
+function LoginAuditCard({ user }: { user: User }) {
+    const [days, setDays] = useState<7 | 30>(7);
+    const [entries, setEntries] = useState<LoginAuditEntry[]>([]);
+    const [isLoading, setIsLoading] = useState(true);
+    const [errorMessage, setErrorMessage] = useState('');
+
+    const loadAudit = useCallback(async () => {
+        setIsLoading(true);
+        setErrorMessage('');
+        try {
+            const idToken = await user.getIdToken();
+            const response = await fetch(`/api/admin/login-audit?days=${days}`, {
+                headers: { Authorization: `Bearer ${idToken}` },
+                cache: 'no-store',
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Impossible de charger le journal.');
+            setEntries(result.entries ?? []);
+        } catch (error) {
+            setErrorMessage(error instanceof Error ? error.message : 'Impossible de charger le journal.');
+        } finally {
+            setIsLoading(false);
+        }
+    }, [days, user]);
+
+    useEffect(() => {
+        void loadAudit();
+    }, [loadAudit]);
+
+    return (
+        <Card className="max-w-4xl mx-auto">
+            <CardHeader>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <CardTitle className="flex items-center gap-2">
+                            <Clock className="h-5 w-5 text-primary" />
+                            Journal des connexions
+                        </CardTitle>
+                        <CardDescription>
+                            Sessions ouvertes dans CarCare. Seuls l’e-mail, l’identifiant Firebase et l’heure sont enregistrés ; aucune adresse IP n’est conservée.
+                        </CardDescription>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <Button type="button" size="sm" variant={days === 7 ? 'secondary' : 'ghost'} onClick={() => setDays(7)}>
+                            7 jours
+                        </Button>
+                        <Button type="button" size="sm" variant={days === 30 ? 'secondary' : 'ghost'} onClick={() => setDays(30)}>
+                            30 jours
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" onClick={() => void loadAudit()} disabled={isLoading} aria-label="Actualiser le journal">
+                            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+                        </Button>
+                    </div>
+                </div>
+            </CardHeader>
+            <CardContent>
+                {isLoading ? (
+                    <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Chargement du journal...
+                    </div>
+                ) : errorMessage ? (
+                    <p role="alert" className="py-4 text-sm text-destructive">{errorMessage}</p>
+                ) : entries.length === 0 ? (
+                    <p className="py-4 text-sm text-muted-foreground">Aucune session enregistrée sur les {days} derniers jours.</p>
+                ) : (
+                    <div className="max-h-[28rem] space-y-2 overflow-y-auto">
+                        {entries.map((entry) => (
+                            <div key={entry.id} className="flex flex-col gap-1 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="min-w-0">
+                                    <p className="truncate text-sm font-medium">
+                                        {entry.email ?? (entry.isAnonymous ? 'Compte invité (anonyme)' : 'E-mail indisponible')}
+                                    </p>
+                                    <p className="truncate text-xs text-muted-foreground" title={entry.uid}>UID : {entry.uid}</p>
+                                </div>
+                                <time className="shrink-0 text-xs text-muted-foreground">
+                                    {entry.createdAt
+                                        ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(entry.createdAt))
+                                        : 'Date indisponible'}
+                                </time>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </CardContent>
+        </Card>
+    );
+}
+
 export function SettingsClient() {
     const { toast } = useToast();
     const { user } = useAuth();
@@ -410,6 +510,7 @@ export function SettingsClient() {
     return (
         <div className="space-y-6">
             <AccountSettingsCard />
+            {user && user.email?.trim().toLowerCase() === ADMIN_EMAIL && <LoginAuditCard user={user} />}
             <NotificationSettingsCard />
             <PlacesManager />
             <Card className="max-w-4xl mx-auto">
