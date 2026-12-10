@@ -4,7 +4,7 @@
  * @fileOverview A simple Genkit flow to answer questions based on provided vehicle data.
  */
 
-import { ai } from '@/ai/genkit';
+import { ai, groqChatCompletion, type GroqChatMessage } from '@/ai/genkit';
 import { z } from 'genkit';
 
 // Define the schema for chat history messages
@@ -92,68 +92,15 @@ Your role is to answer questions about a user's vehicle based *only* on the data
         },
     ];
     
-    try {
-        // Call Groq Chat Completions with graceful model fallback
-        let answer: string | undefined;
-        const apiKey = process.env.GROQ_API_KEY ?? '';
-        const tryModels = [
-          'llama-3.1-8b-instant',
-          'llama3-8b-8192',
-          'llama3-70b-8192',
-          'mixtral-8x7b-32768',
-        ];
-        for (const model of tryModels) {
-          try {
-            const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'Authorization': `Bearer ${apiKey}`,
-              },
-              body: JSON.stringify({
-                model,
-                messages: [
-                  { role: 'system', content: systemPrompt },
-                  ...messages.map((m: any) => ({
-                    role: m.role === 'model' ? 'assistant' : m.role,
-                    content: m.content?.map((c: any) => c.text).filter(Boolean).join('\n') ?? '',
-                  })),
-                ],
-                temperature: 0.2,
-              }),
-            });
-            if (res.ok) {
-              const data = await res.json();
-              answer = data.choices?.[0]?.message?.content;
-              break;
-            } else {
-              const errText = await res.text();
-              console.error(`Groq API error ${res.status} for model ${model}:`, errText);
-              // try next model if available
-            }
-          } catch (err) {
-            console.error(`Groq request failed for model ${model}:`, err);
-            // try next model if available
-          }
-        }
-        
-        return {
-          answer: answer ?? "Je n'ai pas pu générer de réponse. Veuillez réessayer.",
-        };
-    } catch (error: any) {
-        console.error("AI Error in answerFromHistoryFlow:", error);
-        
-        const errorMessage = error.message || String(error);
-        if (errorMessage.includes('429') || errorMessage.toLowerCase().includes('quota')) {
-             return {
-                answer: "Désolé, la limite de requêtes gratuites pour l'assistant IA a été atteinte pour aujourd'hui. Veuillez réessayer demain."
-             }
-        }
-        
-        return {
-            answer: "Une erreur est survenue en contactant l'assistant IA. Veuillez réessayer."
-        }
-    }
+    const groqMessages: GroqChatMessage[] = [
+      { role: 'system', content: systemPrompt },
+      ...messages.map((message) => ({
+        role: message.role === 'model' ? 'assistant' : 'user',
+        content: message.content.map((part) => part.text).filter(Boolean).join('\n'),
+      })),
+    ];
+    const answer = await groqChatCompletion({ messages: groqMessages, temperature: 0.2 });
+    return { answer };
+
   }
 );
