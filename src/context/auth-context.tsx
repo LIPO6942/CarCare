@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { onAuthStateChanged, signInAnonymously, type User } from 'firebase/auth';
+import { onIdTokenChanged, type User } from 'firebase/auth';
 import { auth } from '@/lib/firebase';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AlertTriangle } from 'lucide-react';
@@ -29,28 +29,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useNotifications();
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      if (currentUser) {
+    // Observe sign-in, sign-out, and token refreshes. Linking an email/password
+    // credential keeps the same Firebase UID, so existing Firestore records remain attached.
+    const unsubscribe = onIdTokenChanged(
+      auth,
+      (currentUser) => {
         setUser(currentUser);
+        setConfigError(null);
         setIsLoading(false);
-      } else {
-        signInAnonymously(auth)
-          .then((anonymousUserCredential) => {
-            setUser(anonymousUserCredential.user);
-            setIsLoading(false);
-          })
-          .catch((error) => {
-            console.error("Firebase Authentication Error:", error);
-            // Provide a more helpful error message for common configuration issues.
-            if (error.code === 'auth/invalid-api-key' || error.code === 'auth/internal-error' || error.message.includes('auth/invalid-api-key')) {
-              setConfigError("Erreur de configuration Firebase. Veuillez vérifier que vos variables d'environnement (clés API) sont correctement configurées dans le fichier .env et que le projet est bien initialisé.");
-            } else {
-              setConfigError("Impossible de se connecter aux services de l'application. Veuillez vérifier votre connexion internet et réessayer.");
-            }
-            setIsLoading(false);
-          });
+      },
+      (error) => {
+        console.error("Firebase Authentication Error:", error);
+        if (error.code === 'auth/invalid-api-key' || error.code === 'auth/internal-error' || error.message?.includes('auth/invalid-api-key')) {
+          setConfigError("Erreur de configuration Firebase. Veuillez vérifier que vos variables d'environnement (clés API) sont correctement configurées et que le projet est bien initialisé.");
+        } else {
+          setConfigError("Impossible de se connecter aux services de l'application. Veuillez vérifier votre connexion internet et réessayer.");
+        }
+        setIsLoading(false);
       }
-    });
+    );
 
     return () => unsubscribe();
   }, []);
