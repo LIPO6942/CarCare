@@ -42,6 +42,25 @@ export function Sidebar() {
           </Link>
         ))}
       </nav>
+      <div className="border-t p-4">
+        <div className="min-w-0 rounded-lg bg-muted/50 px-3 py-3">
+          {user.isAnonymous ? (
+            <>
+              <p className="text-sm font-medium">Compte invité</p>
+              <Link href="/settings" className="mt-1 block text-xs font-medium text-primary hover:underline">
+                Sécuriser mes données
+              </Link>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-muted-foreground">Compte connecté</p>
+              <p className="truncate text-sm font-medium" title={user.email ?? undefined}>
+                {user.email ?? 'Adresse e-mail indisponible'}
+              </p>
+            </>
+          )}
+        </div>
+      </div>
     </aside>
   );
 }
